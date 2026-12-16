@@ -550,6 +550,8 @@ bool Group_action_coordinator::handle_action_start_message(
   number_of_known_members = 0;
   number_of_terminated_members = 0;
   for (Group_member_info *member : *all_members_info) {
+    // Arbitrators do not run group actions: never wait for them.
+    if (member->is_arbitrator()) continue;
     number_of_known_members++;
     known_members_addresses.push_back(
         member->get_gcs_member_id().get_member_id());

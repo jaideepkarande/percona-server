@@ -37,6 +37,12 @@ using std::map;
 using std::string;
 using std::vector;
 
+static_assert(Group_member_info::PIT_PERCONA_ARBITRATOR >
+                  Group_member_info::PIT_MAX,
+              "Percona payload items must stay above the upstream range");
+static_assert(Group_member_info::PIT_PERCONA_ARBITRATOR <= 0xFFFF,
+              "Payload item types are encoded in 2 bytes");
+
 Group_member_info::Group_member_info(PSI_mutex_key psi_mutex_key_arg)
     : Plugin_gcs_message(CT_MEMBER_INFO_MESSAGE),
       hostname(""),
@@ -147,9 +153,13 @@ Group_member_info::Group_member_info(Group_member_info &other)
           other.get_group_action_running_description()),
       m_preemptive_garbage_collection(
           other.get_preemptive_garbage_collection()),
+      m_arbitrator(other.is_arbitrator()),
+      m_arbitrator_capable(other.is_arbitrator_capable()),
 #ifndef NDEBUG
       skip_encode_default_table_encryption(false),
       m_skip_encode_view_change_uuid(false),
+      // The exchanged data is encoded from a copy of the local member info.
+      m_skip_encode_arbitrator(other.m_skip_encode_arbitrator),
 #endif
       psi_mutex_key(other.psi_mutex_key) {
   mysql_mutex_init(psi_mutex_key, &update_lock, MY_MUTEX_INIT_FAST);
@@ -271,10 +281,13 @@ void Group_member_info::update(Group_member_info &other) {
   m_group_action_running_description.assign(
       other.get_group_action_running_description());
   m_preemptive_garbage_collection = other.get_preemptive_garbage_collection();
+  m_arbitrator = other.is_arbitrator();
+  m_arbitrator_capable = other.is_arbitrator_capable();
 #ifndef NDEBUG
   skip_encode_default_table_encryption =
       other.skip_encode_default_table_encryption;
   m_skip_encode_view_change_uuid = other.m_skip_encode_view_change_uuid;
+  m_skip_encode_arbitrator = other.m_skip_encode_arbitrator;
 #endif
 }
 
@@ -396,6 +409,14 @@ void Group_member_info::encode_payload(
       m_preemptive_garbage_collection ? '1' : '0';
   encode_payload_item_char(buffer, PIT_PREEMPTIVE_GARBAGE_COLLECTION,
                            preemptive_garbage_collection_aux);
+
+#ifndef NDEBUG
+  if (!m_skip_encode_arbitrator)
+#endif
+  {
+    char arbitrator_aux = m_arbitrator ? '1' : '0';
+    encode_payload_item_char(buffer, PIT_PERCONA_ARBITRATOR, arbitrator_aux);
+  }
 }
 
 void Group_member_info::decode_payload(const unsigned char *buffer,
@@ -405,6 +426,13 @@ void Group_member_info::decode_payload(const unsigned char *buffer,
   uint16 payload_item_type = 0;
   unsigned long long payload_item_length = 0;
   MUTEX_LOCK(lock, &update_lock);
+
+  /*
+    A member that does not know arbitrators does not send
+    PIT_PERCONA_ARBITRATOR; it is then neither an arbitrator nor capable.
+  */
+  m_arbitrator = false;
+  m_arbitrator_capable = false;
 
   if (decode_payload_item_string(&slider, &payload_item_type, end, &hostname,
                                  &payload_item_length) ||
@@ -646,6 +674,17 @@ void Group_member_info::decode_payload(const unsigned char *buffer,
         slider += payload_item_length;
         break;
 
+      case PIT_PERCONA_ARBITRATOR:
+        if (payload_item_length != 1) {
+          set_error("gr::Group_member_info", __FILE__, __LINE__,
+                    "Malformed payload item");
+          return;
+        }
+        m_arbitrator = (*slider == '1');
+        m_arbitrator_capable = true;
+        slider += payload_item_length;
+        break;
+
       default:
         slider += payload_item_length;
         break;
@@ -689,6 +728,8 @@ const char *Group_member_info::get_member_role_string() {
    and it is reachable.
   */
   if (status != MEMBER_ONLINE && status != MEMBER_IN_RECOVERY) return "";
+
+  if (m_arbitrator) return "ARBITRATOR";
 
   if (!in_primary_mode_internal() ||
       role == Group_member_info::MEMBER_ROLE_PRIMARY)
@@ -984,6 +1025,21 @@ void Group_member_info::set_view_change_uuid(const char *view_change_cnf) {
   m_view_change_uuid.assign(view_change_cnf);
 }
 
+bool Group_member_info::is_arbitrator() {
+  MUTEX_LOCK(lock, &update_lock);
+  return m_arbitrator;
+}
+
+void Group_member_info::set_arbitrator(bool arbitrator) {
+  MUTEX_LOCK(lock, &update_lock);
+  m_arbitrator = arbitrator;
+}
+
+bool Group_member_info::is_arbitrator_capable() {
+  MUTEX_LOCK(lock, &update_lock);
+  return m_arbitrator_capable;
+}
+
 bool Group_member_info::get_preemptive_garbage_collection() {
   MUTEX_LOCK(lock, &update_lock);
   return m_preemptive_garbage_collection;
@@ -1118,6 +1174,11 @@ Member_version Group_member_info_manager::get_group_lowest_online_version() {
   mysql_mutex_lock(&update_lock);
 
   for (auto it = members->begin(); it != members->end(); it++) {
+    /*
+      Callers decide whether data members are writable: an arbitrator holds
+      no data, so its version does not count.
+    */
+    if ((*it).second->is_arbitrator()) continue;
     if ((*it).second->get_member_version() < lowest_version &&
         (*it).second->get_recovery_status() != /* Not part of group */
             Group_member_info::MEMBER_OFFLINE &&
@@ -1211,6 +1272,34 @@ Group_member_info_list *Group_member_info_manager::get_all_members() {
   return all_members;
 }
 
+size_t Group_member_info_manager::get_number_of_data_members() {
+  size_t number = 0;
+  mysql_mutex_lock(&update_lock);
+
+  for (auto it = members->begin(); it != members->end(); it++) {
+    if (!(*it).second->is_arbitrator()) number++;
+  }
+
+  mysql_mutex_unlock(&update_lock);
+  return number;
+}
+
+size_t Group_member_info_manager::get_number_of_data_members_online() {
+  size_t number = 0;
+  mysql_mutex_lock(&update_lock);
+
+  for (auto it = members->begin(); it != members->end(); it++) {
+    if ((*it).second->get_recovery_status() ==
+            Group_member_info::MEMBER_ONLINE &&
+        !(*it).second->is_arbitrator()) {
+      number++;
+    }
+  }
+
+  mysql_mutex_unlock(&update_lock);
+  return number;
+}
+
 std::list<Gcs_member_identifier>
     *Group_member_info_manager::get_online_members_with_guarantees(
         const Gcs_member_identifier &exclude_member) {
@@ -1228,8 +1317,10 @@ std::list<Gcs_member_identifier>
   online_members = new std::list<Gcs_member_identifier>();
   for (map<string, Group_member_info *>::iterator it = members->begin();
        it != members->end(); it++) {
+    // An arbitrator never applies transactions: it never acknowledges them.
     if ((*it).second->get_recovery_status() ==
             Group_member_info::MEMBER_ONLINE &&
+        !(*it).second->is_arbitrator() &&
         !((*it).second->get_gcs_member_id() == exclude_member)) {
       online_members->push_back((*it).second->get_gcs_member_id());
     }

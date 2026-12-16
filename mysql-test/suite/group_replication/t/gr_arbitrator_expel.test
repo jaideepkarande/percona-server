@@ -1,0 +1,87 @@
+################################################################################
+# Percona: an expelled arbitrator rejoins by itself (--rejoin-tries).
+#
+# Test:
+#  0. server1 (primary), server2 and the arbitrator, which rejoins after
+#     5 seconds when expelled.
+#  1. Stop the arbitrator's process: the data members expel it.
+#  2. Resume it: it finds itself expelled, rejoins and is ONLINE again.
+#  3. Clean up.
+################################################################################
+--source include/big_test.inc
+--source include/have_group_replication_plugin.inc
+--source ../include/have_gr_arbitrator.inc
+--let $rpl_skip_group_replication_start= 1
+--let $rpl_server_count= 2
+--source include/group_replication.inc
+
+# Expected while members are suspended (both data members).
+--let $rpl_connection_name= server1
+--source include/connection.inc
+SET SESSION sql_log_bin= 0;
+call mtr.add_suppression("Member with address .* has become unreachable.*");
+call mtr.add_suppression("Member with address .* is reachable again.*");
+SET SESSION sql_log_bin= 1;
+--let $rpl_connection_name= server2
+--source include/connection.inc
+SET SESSION sql_log_bin= 0;
+call mtr.add_suppression("Member with address .* has become unreachable.*");
+call mtr.add_suppression("Member with address .* is reachable again.*");
+SET SESSION sql_log_bin= 1;
+--let $rpl_connection_name= server1
+--source include/connection.inc
+
+--echo
+--echo ############################################################
+--echo # 0. server1 (primary), server2 and the arbitrator.
+--remove_files_wildcard $MYSQLTEST_VARDIR/log gr_arbitrator.log
+--let $gr_arbitrator_extra_options= --rejoin-tries=3 --rejoin-interval=5
+--source ../include/gr_arbitrator_setup.inc
+--let $gr_arbitrator_extra_options=
+
+--echo
+--echo ############################################################
+--echo # 1. Stop the arbitrator's process: the data members expel it.
+--let $gr_signal= STOP
+--source ../include/gr_arbitrator_signal.inc
+
+--let $group_replication_number_of_members= 2
+--source include/gr_wait_for_number_of_members.inc
+--let $rpl_connection_name= server2
+--source include/connection.inc
+--let $group_replication_number_of_members= 2
+--source include/gr_wait_for_number_of_members.inc
+
+--echo
+--echo ############################################################
+--echo # 2. Resume it: it rejoins and is ONLINE again.
+--let $gr_signal= CONT
+--source ../include/gr_arbitrator_signal.inc
+
+--let $wait_timeout= 120
+--let $wait_condition= SELECT COUNT(*) = 1 FROM performance_schema.replication_group_members WHERE MEMBER_ID = "$arbitrator_uuid" AND MEMBER_STATE = "ONLINE" AND MEMBER_ROLE = "ARBITRATOR"
+--source include/wait_condition_or_abort.inc
+
+--let $assert_text= The arbitrator was expelled and rejoined
+--let $assert_file= $MYSQLTEST_VARDIR/log/gr_arbitrator.log
+--let $assert_select= Rejoin attempt 1 of 3
+--let $assert_count= 1
+--source include/assert_grep.inc
+
+--let $rpl_connection_name= server1
+--source include/connection.inc
+--let $group_replication_number_of_members= 3
+--source include/gr_wait_for_number_of_members.inc
+CREATE TABLE t1 (c1 INT NOT NULL PRIMARY KEY);
+INSERT INTO t1 VALUES (1);
+--source include/rpl/sync.inc
+
+--echo
+--echo ############################################################
+--echo # 3. Clean up.
+DROP TABLE t1;
+--source include/rpl/sync.inc
+--source ../include/gr_arbitrator_stop.inc
+--let $group_replication_number_of_members= 2
+--source include/gr_wait_for_number_of_members.inc
+--source include/group_replication_end.inc

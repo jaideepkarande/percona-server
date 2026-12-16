@@ -1,0 +1,50 @@
+include/group_replication.inc [rpl_server_count=2]
+Warnings:
+Note	####	Sending passwords in plain text without SSL/TLS is extremely insecure.
+Note	####	Storing MySQL user name or password information in the connection metadata repository is not secure and is therefore not recommended. Please consider using the USER and PASSWORD connection options for START REPLICA; see the 'START REPLICA Syntax' in the MySQL Manual for more information.
+[connection server1]
+
+############################################################
+# 1. Bad options: exit code 1.
+include/assert_grep.inc [A missing --group-name is reported]
+
+############################################################
+# 2. No group at the seeds: exit code 2 after --join-timeout.
+
+############################################################
+# 3. server1 (primary), server2 and arbitrator A.
+[connection server1]
+include/start_and_bootstrap_group_replication.inc
+[connection server2]
+include/start_group_replication.inc
+[connection server1]
+include/gr_arbitrator_start.inc
+include/rpl/gr_wait_for_number_of_members.inc
+
+############################################################
+# 4. A second arbitrator B exits with code 6; the group keeps A.
+include/assert_grep.inc [B says the group already has an arbitrator]
+include/rpl/gr_wait_for_number_of_members.inc
+include/assert.inc [A is the arbitrator of the group]
+include/assert_grep.inc [server1 logged the second arbitrator]
+
+############################################################
+# 5. Both data members leave: A exits with code 4.
+[connection server2]
+include/stop_group_replication.inc
+[connection server1]
+include/stop_group_replication.inc
+include/gr_arbitrator_wait_exit.inc
+# mysql-gr-arbitrator exited with code 4
+
+############################################################
+# 6. Clean up.
+[connection server1]
+SET SESSION sql_log_bin= 0;
+call mtr.add_suppression("The group has 2 arbitrators .*; at most one is supported.*");
+SET SESSION sql_log_bin= 1;
+[connection server2]
+SET SESSION sql_log_bin= 0;
+call mtr.add_suppression("The group has 2 arbitrators .*; at most one is supported.*");
+SET SESSION sql_log_bin= 1;
+include/group_replication_end.inc

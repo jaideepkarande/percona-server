@@ -1,0 +1,43 @@
+include/group_replication.inc [rpl_server_count=3]
+Warnings:
+Note	####	Sending passwords in plain text without SSL/TLS is extremely insecure.
+Note	####	Storing MySQL user name or password information in the connection metadata repository is not secure and is therefore not recommended. Please consider using the USER and PASSWORD connection options for START REPLICA; see the 'START REPLICA Syntax' in the MySQL Manual for more information.
+[connection server1]
+
+############################################################
+# 0. server1 (primary), server2 and the arbitrator.
+include/gr_arbitrator_setup.inc
+
+############################################################
+# 1. server3 replicates from the group with managed failover.
+[connection server3]
+SET SESSION sql_log_bin= 0;
+call mtr.add_suppression("The source.*for channel.*has joined the group.*and so added its entry into replication_asynchronous_connection_failover table");
+call mtr.add_suppression("The group .* for the channel .* has been removed, and so removed its entry from replication_asynchronous_connection_failover_managed and all the group members from replication_asynchronous_connection_failover table.");
+call mtr.add_suppression("The group .* for the channel .* has been added, and so added its entry in replication_asynchronous_connection_failover_managed and source to replication_asynchronous_connection_failover table.");
+SET SESSION sql_log_bin= 1;
+SELECT asynchronous_connection_failover_add_managed('ch1_3', 'GroupReplication', 'GROUP_NAME', '127.0.0.1', SERVER_MYPORT_1, '', 70, 60);
+asynchronous_connection_failover_add_managed('ch1_3', 'GroupReplication', 'GROUP_NAME', '127.0.0.1', SERVER_MYPORT_1, '', 70, 60)
+The UDF asynchronous_connection_failover_add_managed() executed successfully.
+CHANGE REPLICATION SOURCE TO SOURCE_HOST='127.0.0.1', SOURCE_USER='root', SOURCE_AUTO_POSITION=1, SOURCE_CONNECTION_AUTO_FAILOVER=1, SOURCE_PORT=SERVER_1_PORT, SOURCE_CONNECT_RETRY=1, SOURCE_RETRY_COUNT=2 FOR CHANNEL 'ch1_3';
+Warnings:
+Note	1759	Sending passwords in plain text without SSL/TLS is extremely insecure.
+Note	1760	Storing MySQL user name or password information in the connection metadata repository is not secure and is therefore not recommended. Please consider using the USER and PASSWORD connection options for START REPLICA; see the 'START REPLICA Syntax' in the MySQL Manual for more information.
+include/rpl/start_replica.inc [FOR CHANNEL 'ch1_3']
+
+############################################################
+# 2. The failover sources are server1 and server2 only.
+include/assert.inc [The arbitrator is not a failover source]
+include/assert.inc [Only the two data members are failover sources]
+
+############################################################
+# 3. Clean up.
+include/rpl/stop_replica.inc [FOR CHANNEL 'ch1_3']
+include/rpl/reset_replica.inc
+SELECT asynchronous_connection_failover_delete_managed('ch1_3', 'GROUP_NAME');
+asynchronous_connection_failover_delete_managed('ch1_3', 'GROUP_NAME')
+The UDF asynchronous_connection_failover_delete_managed() executed successfully.
+[connection server1]
+include/gr_arbitrator_stop.inc
+include/rpl/gr_wait_for_number_of_members.inc
+include/group_replication_end.inc

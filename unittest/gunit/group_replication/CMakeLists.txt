@@ -54,6 +54,23 @@ FOREACH(test ${TESTS})
     )
 ENDFOREACH()
 
+# Percona: mysql-gr-arbitrator logic, cross-checked with the plugin codec.
+IF(NOT WIN32)
+  MYSQL_ADD_EXECUTABLE(group_replication_arbitrator-t
+    group_replication_arbitrator-t.cc
+    ADD_TEST group_replication_arbitrator
+    ENABLE_EXPORTS
+    LINK_LIBRARIES
+    gr_arbitrator_core
+    gr_unit_test_resource
+    gunit_large
+    server_unittest_library
+    perconaserverclient
+    mysqlgcs
+    mysql_gtid
+    )
+ENDIF()
+
 IF(WIN32)
   # LNK4286: symbol 'unknown_sqlstate' is imported from mysqlclient.lib
   MY_TARGET_LINK_OPTIONS(

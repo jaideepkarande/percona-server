@@ -1,0 +1,73 @@
+include/group_replication.inc [rpl_server_count=2]
+Warnings:
+Note	####	Sending passwords in plain text without SSL/TLS is extremely insecure.
+Note	####	Storing MySQL user name or password information in the connection metadata repository is not secure and is therefore not recommended. Please consider using the USER and PASSWORD connection options for START REPLICA; see the 'START REPLICA Syntax' in the MySQL Manual for more information.
+[connection server1]
+
+############################################################
+# 0. server1 (primary), server2 and the arbitrator.
+include/gr_arbitrator_setup.inc
+CREATE TABLE t1 (c1 INT NOT NULL PRIMARY KEY);
+include/rpl/sync.inc
+
+############################################################
+# 1. group_replication_set_as_primary(server2) completes.
+[connection server1]
+SELECT group_replication_set_as_primary("SERVER2_UUID");
+group_replication_set_as_primary("SERVER2_UUID")
+Primary server switched to: SERVER2_UUID
+include/assert.inc [server2 is the primary]
+[connection server2]
+INSERT INTO t1 VALUES (1);
+include/rpl/sync.inc
+
+############################################################
+# 2. group_replication_switch_to_multi_primary_mode() completes.
+SELECT group_replication_switch_to_multi_primary_mode();
+group_replication_switch_to_multi_primary_mode()
+Mode switched to multi-primary successfully.
+include/assert.inc [Both data members are primaries]
+include/assert.inc [The arbitrator keeps its role]
+[connection server1]
+INSERT INTO t1 VALUES (2);
+include/rpl/sync.inc
+[connection server2]
+INSERT INTO t1 VALUES (3);
+include/rpl/sync.inc
+
+############################################################
+# 3. switch_to_single_primary_mode() with the arbitrator fails;
+#    with server1 it completes.
+SELECT group_replication_switch_to_single_primary_mode("ARBITRATOR_UUID");
+ERROR HY000: Can't initialize function 'group_replication_switch_to_single_primary_mode'; The requested uuid is an arbitrator, which holds no data and cannot become the primary.
+SELECT group_replication_switch_to_single_primary_mode("SERVER1_UUID");
+group_replication_switch_to_single_primary_mode("SERVER1_UUID")
+Mode switched to single-primary successfully.
+include/assert.inc [server1 is the primary]
+include/assert.inc [server2 is a secondary]
+
+############################################################
+# 4. A data member rejoins the group with the arbitrator.
+[connection server2]
+include/stop_group_replication.inc
+[connection server1]
+INSERT INTO t1 VALUES (4);
+[connection server2]
+include/start_group_replication.inc
+include/assert.inc [server2 recovered the new row]
+include/rpl/gr_wait_for_number_of_members.inc
+
+############################################################
+# 5. Clean up.
+[connection server1]
+DROP TABLE t1;
+include/rpl/sync.inc
+include/gr_arbitrator_stop.inc
+include/rpl/gr_wait_for_number_of_members.inc
+include/group_replication_end.inc
+[connection server1]
+RESET PERSIST IF EXISTS group_replication_enforce_update_everywhere_checks;
+RESET PERSIST IF EXISTS group_replication_single_primary_mode;
+[connection server2]
+RESET PERSIST IF EXISTS group_replication_enforce_update_everywhere_checks;
+RESET PERSIST IF EXISTS group_replication_single_primary_mode;

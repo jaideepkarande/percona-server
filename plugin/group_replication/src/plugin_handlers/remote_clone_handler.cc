@@ -182,6 +182,8 @@ int Remote_clone_handler::extract_donor_info(
   }
 
   for (Group_member_info *member : *all_members_info) {
+    // Arbitrators hold no data: never a donor, nothing to add to the sets.
+    if (member->is_arbitrator()) continue;
     std::string m_uuid = member->get_uuid();
     const bool not_self = m_uuid.compare(local_member_info->get_uuid());
     const bool is_online =
@@ -216,6 +218,7 @@ int Remote_clone_handler::extract_donor_info(
 
   // Before deciding calculate also the number of valid recovery donors
   for (Group_member_info *member : *all_members_info) {
+    if (member->is_arbitrator()) continue;
     std::string member_purged_set_str = member->get_gtid_purged();
 
     std::string m_uuid = member->get_uuid();
@@ -355,7 +358,8 @@ void Remote_clone_handler::get_clone_donors(
         (member->get_member_version().get_version() >=
          CLONE_GR_SUPPORT_VERSION);
 
-    if (is_online && not_self && valid_donor_version) {
+    if (is_online && not_self && valid_donor_version &&
+        !member->is_arbitrator()) {
       suitable_donors.push_back(member);
     } else {
       delete member;
@@ -851,7 +855,8 @@ void Remote_clone_handler::gr_clone_debug_point() {
           remain for recovery. A fallback to distributed recovery would be
           interpreted as a solo member recovery.
           */
-        if (group_member_mgr->get_number_of_members() == 1) {
+        // An arbitrator can never be a donor: only data members count.
+        if (group_member_mgr->get_number_of_data_members() == 1) {
           critical_error = true;
           goto thd_end;
         }

@@ -1442,6 +1442,19 @@ int Certifier::handle_certifier_data(
     return 0;
   }
 
+  /*
+    Arbitrators hold no data and never send their GTID_EXECUTED; the stable
+    set is the intersection over the data members only.
+  */
+  {
+    Group_member_info sender_info;
+    if (!group_member_mgr->get_group_member_info_by_member_id(gcs_member_id,
+                                                              sender_info) &&
+        sender_info.is_arbitrator()) {
+      return 0;
+    }
+  }
+
   mysql_mutex_lock(&LOCK_members);
   std::string member_id = gcs_member_id.get_member_id();
 #if !defined(NDEBUG)
@@ -1455,7 +1468,7 @@ int Certifier::handle_certifier_data(
 #endif
 
   const size_t number_of_members_online =
-      group_member_mgr->get_number_of_members_online();
+      group_member_mgr->get_number_of_data_members_online();
   if (this->members.size() != number_of_members_online) {
     /*
       We check for the member_id of the current message if it is present in
@@ -1509,7 +1522,7 @@ bool Certifier::intersect_members_gtid_executed_and_garbage_collect() {
   mysql_mutex_lock(&LOCK_members);
   const size_t incoming_size = this->incoming->size();
   const size_t number_of_members_online =
-      group_member_mgr->get_number_of_members_online();
+      group_member_mgr->get_number_of_data_members_online();
   if (incoming_size < 1 || number_of_members_online < 1 ||
       incoming_size != number_of_members_online) {
     mysql_mutex_unlock(&LOCK_members);

@@ -354,18 +354,31 @@ bool Primary_election_handler::pick_primary_member(
   Group_member_info *the_primary = nullptr;
 
   Group_member_info_list_iterator it;
-  Group_member_info_list_iterator lowest_version_end;
 
-  /* sort members based on member_version and get first iterator position
-     where member version differs
-   */
-  lowest_version_end =
-      sort_and_get_lowest_version_member_position(all_members_info);
+  /*
+    Only data members can become primary. Arbitrators are left out before
+    the version sort, so that an arbitrator of another version never narrows
+    the range of candidates. The list does not own the members.
+  */
+  Group_member_info_list candidates{
+      Malloc_allocator<Group_member_info *>(key_group_member_info)};
+  for (Group_member_info *member : *all_members_info)
+    if (!member->is_arbitrator()) candidates.push_back(member);
 
-  /*  Sort lower version members based on member weight if member version
-      is greater than equal to PRIMARY_ELECTION_MEMBER_WEIGHT_VERSION or uuid.
-   */
-  sort_members_for_election(all_members_info, lowest_version_end);
+  Group_member_info_list_iterator lowest_version_end = candidates.end();
+  if (!candidates.empty()) {
+    /* sort members based on member_version and get first iterator position
+       where member version differs
+     */
+    lowest_version_end =
+        sort_and_get_lowest_version_member_position(&candidates);
+
+    /*  Sort lower version members based on member weight if member version
+        is greater than equal to PRIMARY_ELECTION_MEMBER_WEIGHT_VERSION or
+        uuid.
+     */
+    sort_members_for_election(&candidates, lowest_version_end);
+  }
 
   /*
    1. Iterate over the list of all members and check if there is a primary
@@ -379,6 +392,7 @@ bool Primary_election_handler::pick_primary_member(
 
     Group_member_info *member = *it;
     if (local_member_info->in_primary_mode() && the_primary == nullptr &&
+        !member->is_arbitrator() &&
         member->get_role() == Group_member_info::MEMBER_ROLE_PRIMARY) {
       the_primary = member;
 #ifndef NDEBUG
@@ -397,7 +411,7 @@ bool Primary_election_handler::pick_primary_member(
   if (!am_i_leaving) {
     /*
      There is no primary in the member list. Pick one from
-     the list of ONLINE members. The picked one is the first
+     the list of ONLINE data members. The picked one is the first
      viable on in the list that was sorted at the beginning
      of this function.
 
@@ -408,7 +422,7 @@ bool Primary_election_handler::pick_primary_member(
      till lowest_version_end.
     */
     if (the_primary == nullptr) {
-      for (it = all_members_info->begin();
+      for (it = candidates.begin();
            it != lowest_version_end && the_primary == nullptr; it++) {
         Group_member_info *member_info = *it;
 

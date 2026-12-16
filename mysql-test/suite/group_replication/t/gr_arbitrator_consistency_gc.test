@@ -1,0 +1,110 @@
+################################################################################
+# Percona: the arbitrator sends no transaction data, so the data members
+# must not wait for it: AFTER-consistency writes commit, and certification
+# garbage collection (the stable set, TRANSACTIONS_COMMITTED_ALL_MEMBERS)
+# advances, also with flow control in MAJORITY mode.
+#
+# Test:
+#  0. server1 (primary), server2 and the arbitrator, with the GTID broadcast
+#     every second.
+#  1. A write with group_replication_consistency= AFTER commits.
+#  2. TRANSACTIONS_COMMITTED_ALL_MEMBERS includes the write on both data
+#     members.
+#  3. The same with group_replication_flow_control_mode= MAJORITY.
+#  4. Clean up.
+################################################################################
+--source include/big_test.inc
+--source include/have_debug.inc
+--source include/have_group_replication_plugin.inc
+--source ../include/have_gr_arbitrator.inc
+--let $rpl_skip_group_replication_start= 1
+--let $rpl_server_count= 2
+--source include/group_replication.inc
+
+--echo
+--echo ############################################################
+--echo # 0. server1 (primary), server2 and the arbitrator.
+--let $rpl_connection_name= server1
+--source include/connection.inc
+SET @@GLOBAL.DEBUG= '+d,group_replication_certifier_broadcast_thread_short_period';
+--let $rpl_connection_name= server2
+--source include/connection.inc
+SET @@GLOBAL.DEBUG= '+d,group_replication_certifier_broadcast_thread_short_period';
+--source ../include/gr_arbitrator_setup.inc
+
+--echo
+--echo ############################################################
+--echo # 1. A write with group_replication_consistency= AFTER commits.
+--let $rpl_connection_name= server1
+--source include/connection.inc
+CREATE TABLE t1 (c1 INT NOT NULL PRIMARY KEY);
+SET @@SESSION.group_replication_consistency= 'AFTER';
+INSERT INTO t1 VALUES (1);
+SET @@SESSION.group_replication_consistency= DEFAULT;
+
+--let $rpl_connection_name= server2
+--source include/connection.inc
+--let $assert_text= The AFTER write is on server2 when it commits on server1
+--let $assert_cond= [SELECT COUNT(*) FROM t1] = 1
+--source include/assert.inc
+
+--echo
+--echo ############################################################
+--echo # 2. TRANSACTIONS_COMMITTED_ALL_MEMBERS includes the write.
+--let $rpl_connection_name= server1
+--source include/connection.inc
+--let $last_gtid= `SELECT @@GLOBAL.gtid_executed`
+--let $wait_condition= SELECT COUNT(*) = 2 FROM performance_schema.replication_group_member_stats WHERE MEMBER_ID IN ("$server1_uuid", "$server2_uuid") AND GTID_SUBSET("$last_gtid", TRANSACTIONS_COMMITTED_ALL_MEMBERS)
+--source include/wait_condition_or_abort.inc
+
+--let $rpl_connection_name= server2
+--source include/connection.inc
+--source include/wait_condition_or_abort.inc
+
+--echo
+--echo ############################################################
+--echo # 3. The same with group_replication_flow_control_mode= MAJORITY.
+--let $rpl_connection_name= server1
+--source include/connection.inc
+SET @saved_flow_control_mode= @@GLOBAL.group_replication_flow_control_mode;
+SET GLOBAL group_replication_flow_control_mode= MAJORITY;
+--let $rpl_connection_name= server2
+--source include/connection.inc
+SET @saved_flow_control_mode= @@GLOBAL.group_replication_flow_control_mode;
+SET GLOBAL group_replication_flow_control_mode= MAJORITY;
+
+--let $rpl_connection_name= server1
+--source include/connection.inc
+SET @@SESSION.group_replication_consistency= 'AFTER';
+INSERT INTO t1 VALUES (2);
+SET @@SESSION.group_replication_consistency= DEFAULT;
+--let $last_gtid= `SELECT @@GLOBAL.gtid_executed`
+--let $wait_condition= SELECT COUNT(*) = 2 FROM performance_schema.replication_group_member_stats WHERE MEMBER_ID IN ("$server1_uuid", "$server2_uuid") AND GTID_SUBSET("$last_gtid", TRANSACTIONS_COMMITTED_ALL_MEMBERS)
+--source include/wait_condition_or_abort.inc
+
+--let $rpl_connection_name= server2
+--source include/connection.inc
+--source include/wait_condition_or_abort.inc
+
+--echo
+--echo ############################################################
+--echo # 4. Clean up.
+--let $rpl_connection_name= server1
+--source include/connection.inc
+DROP TABLE t1;
+--source include/rpl/sync.inc
+--source ../include/gr_arbitrator_stop.inc
+--let $group_replication_number_of_members= 2
+--source include/gr_wait_for_number_of_members.inc
+
+--let $rpl_connection_name= server2
+--source include/connection.inc
+SET GLOBAL group_replication_flow_control_mode= @saved_flow_control_mode;
+--source include/stop_group_replication.inc
+SET @@GLOBAL.DEBUG= '-d,group_replication_certifier_broadcast_thread_short_period';
+--let $rpl_connection_name= server1
+--source include/connection.inc
+SET GLOBAL group_replication_flow_control_mode= @saved_flow_control_mode;
+--source include/stop_group_replication.inc
+SET @@GLOBAL.DEBUG= '-d,group_replication_certifier_broadcast_thread_short_period';
+--source include/group_replication_end.inc

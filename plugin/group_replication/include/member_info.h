@@ -161,7 +161,24 @@ class Group_member_info : public Plugin_gcs_message {
     PIT_PREEMPTIVE_GARBAGE_COLLECTION = 25,
 
     // No valid type codes can appear after this one.
-    PIT_MAX = 26
+    PIT_MAX = 26,
+
+    /*
+      Percona-reserved payload items.
+
+      They use ids far above the upstream range so that an item added
+      upstream later can never be decoded as a Percona item (or vice versa).
+      Members that do not know an item skip it.
+    */
+
+    /*
+      Length of the payload item: 1 byte.
+      '1' when the member is a Group Replication arbitrator (the standalone
+      mysql-gr-arbitrator daemon), '0' otherwise. Every member that knows
+      arbitrators sends it, so its presence also tells that the member is
+      arbitrator capable.
+    */
+    PIT_PERCONA_ARBITRATOR = 0x8001
   };
 
   /*
@@ -711,6 +728,27 @@ class Group_member_info : public Plugin_gcs_message {
   */
   bool get_preemptive_garbage_collection();
 
+  /**
+    @return true if the member is a Group Replication arbitrator: a voting
+            member that holds no data, never applies transactions, is never
+            elected primary nor used as donor, and sends no group messages.
+  */
+  bool is_arbitrator();
+
+  /**
+    Mark this member as arbitrator (or not).
+
+    @param arbitrator true if the member is an arbitrator
+  */
+  void set_arbitrator(bool arbitrator);
+
+  /**
+    @return true if the member knows about arbitrators, that is, it sent the
+            PIT_PERCONA_ARBITRATOR item. Members built without arbitrator
+            support do not send it.
+  */
+  bool is_arbitrator_capable();
+
  protected:
   void encode_payload(std::vector<unsigned char> *buffer) const override;
   void decode_payload(const unsigned char *buffer,
@@ -758,10 +796,14 @@ class Group_member_info : public Plugin_gcs_message {
   std::string m_group_action_running_name;
   std::string m_group_action_running_description;
   bool m_preemptive_garbage_collection{PREEMPTIVE_GARBAGE_COLLECTION_DEFAULT};
+  bool m_arbitrator{false};
+  bool m_arbitrator_capable{true};
 #ifndef NDEBUG
  public:
   bool skip_encode_default_table_encryption;
   bool m_skip_encode_view_change_uuid;
+  /* Simulate a member that does not know arbitrators. */
+  bool m_skip_encode_arbitrator{false};
 #endif
   // Allow use copy constructor on unit tests.
   PSI_mutex_key psi_mutex_key;
@@ -804,6 +846,23 @@ class Group_member_info_manager_interface {
   virtual size_t get_number_of_members_online() = 0;
 
   /**
+    Number of ONLINE members that hold data, that is, ONLINE members that
+    are not arbitrators. Use it wherever every data member must answer
+    (e.g. certification garbage collection).
+
+    @return the number of ONLINE data members
+   */
+  virtual size_t get_number_of_data_members_online() = 0;
+
+  /**
+    Number of members, in any state, that are not arbitrators. Use it where
+    "alone" means "no other member holds data" (e.g. no donor is left).
+
+    @return the number of data members
+   */
+  virtual size_t get_number_of_data_members() = 0;
+
+  /**
     Is the member present in the group info
 
     @param[in] uuid uuid to check
@@ -842,7 +901,8 @@ class Group_member_info_manager_interface {
       int idx, Group_member_info &member_info_arg) = 0;
 
   /**
-    Return lowest member version.
+    Return lowest member version among the data members (arbitrators are
+    not counted).
 
     @return group lowest version, if used at place where member can be OFFLINE
             or in ERROR state, version 0xFFFFFF may be returned(not found)
@@ -1178,6 +1238,10 @@ class Group_member_info_manager : public Group_member_info_manager_interface {
   size_t get_number_of_members() override;
 
   size_t get_number_of_members_online() override;
+
+  size_t get_number_of_data_members_online() override;
+
+  size_t get_number_of_data_members() override;
 
   bool is_member_info_present(const std::string &uuid) override;
 

@@ -13,6 +13,7 @@ usr/bin/ps_mysqld_helper
 usr/bin/perror
 usr/sbin/mysqld
 usr/bin/ps-admin
+usr/bin/mysql-gr-arbitrator
 usr/bin/ibd2sdi
 usr/bin/mysql_migrate_keyring
 usr/bin/create_id_token

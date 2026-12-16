@@ -1,0 +1,81 @@
+################################################################################
+# Percona: the arbitrator follows group_replication_set_communication_protocol,
+# so data members can still join after the group changed its protocol.
+#
+# Test:
+#  0. server1 (primary), server2 and the arbitrator.
+#  1. Move the group to the 8.0.16 protocol; the arbitrator switches too.
+#  2. server2 leaves and joins again.
+#  3. Move the group back to the original protocol; server2 leaves and joins
+#     again.
+#  4. Clean up.
+################################################################################
+--source include/big_test.inc
+--source include/have_group_replication_plugin.inc
+--source ../include/have_gr_arbitrator.inc
+--let $rpl_skip_group_replication_start= 1
+--let $rpl_server_count= 2
+--source include/group_replication.inc
+
+--echo
+--echo ############################################################
+--echo # 0. server1 (primary), server2 and the arbitrator.
+--remove_files_wildcard $MYSQLTEST_VARDIR/log gr_arbitrator.log
+--source ../include/gr_arbitrator_setup.inc
+--let $original_protocol= `SELECT group_replication_get_communication_protocol()`
+
+--echo
+--echo ############################################################
+--echo # 1. Move the group to the 8.0.16 protocol.
+SELECT group_replication_set_communication_protocol("8.0.16");
+
+--let $assert_text= The group uses the 8.0.16 protocol
+--let $assert_cond= "[SELECT group_replication_get_communication_protocol()]" = "8.0.16"
+--source include/assert.inc
+
+--let $wait_timeout= 60
+--let $assert_text= The arbitrator switched protocol
+--let $assert_file= $MYSQLTEST_VARDIR/log/gr_arbitrator.log
+--let $assert_select= Switched to communication protocol version
+--let $assert_count= 1
+--source ../include/gr_arbitrator_wait_for_log.inc
+
+--echo
+--echo ############################################################
+--echo # 2. server2 leaves and joins again.
+--let $rpl_connection_name= server2
+--source include/connection.inc
+--source include/stop_group_replication.inc
+--source include/start_group_replication.inc
+--let $group_replication_number_of_members= 3
+--source include/gr_wait_for_number_of_members.inc
+
+--echo
+--echo ############################################################
+--echo # 3. Back to the original protocol; server2 leaves and joins again.
+--let $rpl_connection_name= server1
+--source include/connection.inc
+--replace_result $original_protocol ORIGINAL_PROTOCOL
+--eval SELECT group_replication_set_communication_protocol("$original_protocol")
+
+--let $assert_text= The arbitrator switched back
+--let $assert_count= 2
+--source ../include/gr_arbitrator_wait_for_log.inc
+--let $assert_count=
+
+--let $rpl_connection_name= server2
+--source include/connection.inc
+--source include/stop_group_replication.inc
+--source include/start_group_replication.inc
+--let $group_replication_number_of_members= 3
+--source include/gr_wait_for_number_of_members.inc
+
+--echo
+--echo ############################################################
+--echo # 4. Clean up.
+--let $rpl_connection_name= server1
+--source include/connection.inc
+--source ../include/gr_arbitrator_stop.inc
+--let $group_replication_number_of_members= 2
+--source include/gr_wait_for_number_of_members.inc
+--source include/group_replication_end.inc

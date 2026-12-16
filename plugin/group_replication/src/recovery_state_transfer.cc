@@ -381,8 +381,8 @@ void Recovery_state_transfer::build_donor_list(string *selected_donor_uuid) {
     const bool not_self = m_uuid.compare(member_uuid);
     bool valid_donor = false;
 
-    // is online and it's not me
-    if (is_online && not_self) {
+    // is online, it's not me and holds data (arbitrators hold none)
+    if (is_online && not_self && !member->is_arbitrator()) {
       const Member_version local_member_version =
           local_member_info->get_member_version();
       const Member_version donor_member_version = member->get_member_version();
@@ -449,7 +449,8 @@ int Recovery_state_transfer::establish_donor_connection() {
       return error;
     }
 
-    if (group_member_mgr->get_number_of_members() == 1) {
+    // An arbitrator can never be a donor: only data members count.
+    if (group_member_mgr->get_number_of_data_members() == 1) {
       LogPluginErr(ERROR_LEVEL, ER_GRP_RPL_ALL_DONORS_LEFT_ABORT_RECOVERY);
       mysql_mutex_unlock(&donor_selection_lock);
       return error;

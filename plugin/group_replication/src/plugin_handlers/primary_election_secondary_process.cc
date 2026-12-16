@@ -79,6 +79,8 @@ int Primary_election_secondary_process::launch_secondary_election_process(
 
   known_members_addresses.clear();
   for (Group_member_info *member : *group_members_info) {
+    // Arbitrators never report entering read mode: do not wait for them.
+    if (member->is_arbitrator()) continue;
     known_members_addresses.push_back(
         member->get_gcs_member_id().get_member_id());
   }

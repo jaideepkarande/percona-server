@@ -1,0 +1,35 @@
+include/group_replication.inc [rpl_server_count=2]
+Warnings:
+Note	####	Sending passwords in plain text without SSL/TLS is extremely insecure.
+Note	####	Storing MySQL user name or password information in the connection metadata repository is not secure and is therefore not recommended. Please consider using the USER and PASSWORD connection options for START REPLICA; see the 'START REPLICA Syntax' in the MySQL Manual for more information.
+[connection server1]
+
+############################################################
+# 0. server1 bootstraps the group; the arbitrator joins it.
+[connection server1]
+include/start_and_bootstrap_group_replication.inc
+include/gr_arbitrator_start.inc
+include/rpl/gr_wait_for_number_of_members.inc
+
+############################################################
+# 1. server1 writes; server2 joins through incremental recovery.
+CREATE TABLE t1 (c1 INT NOT NULL PRIMARY KEY);
+INSERT INTO t1 VALUES (1), (2), (3);
+[connection server2]
+include/start_group_replication.inc
+include/assert.inc [server2 recovered every row]
+include/rpl/gr_wait_for_number_of_members.inc
+
+############################################################
+# 2. server2 never picked the arbitrator as a donor.
+include/assert_grep.inc [server2 recovered from server1]
+include/assert_grep.inc [server2 did not try the arbitrator as a donor]
+
+############################################################
+# 3. Clean up.
+[connection server1]
+DROP TABLE t1;
+include/rpl/sync.inc
+include/gr_arbitrator_stop.inc
+include/rpl/gr_wait_for_number_of_members.inc
+include/group_replication_end.inc

@@ -844,6 +844,32 @@ void Plugin_gcs_events_handler::log_messages_during_member_leave(
   }
 }
 
+/**
+  Warn when the group has more than one arbitrator. The arbitrator itself
+  makes newcomers yield, but an arbitrator of another build may not: two
+  arbitrators can outvote the data members.
+*/
+static void log_if_more_than_one_arbitrator() {
+  Group_member_info_list *all_members = group_member_mgr->get_all_members();
+  unsigned int arbitrators = 0;
+  std::string addresses;
+  for (Group_member_info *member : *all_members) {
+    if (member->is_arbitrator()) {
+      arbitrators++;
+      if (!addresses.empty()) addresses.append(", ");
+      addresses.append(member->get_hostname())
+          .append(":")
+          .append(std::to_string(member->get_port()));
+    }
+    delete member;
+  }
+  delete all_members;
+
+  if (arbitrators > 1)
+    LogPluginErr(WARNING_LEVEL, ER_GRP_RPL_MORE_THAN_ONE_ARBITRATOR,
+                 arbitrators, addresses.c_str());
+}
+
 void Plugin_gcs_events_handler::log_members_joining_message(
     const Gcs_view &new_view) const {
   std::string members_joining;
@@ -964,6 +990,9 @@ void Plugin_gcs_events_handler::on_view_changed(
 
     if (!is_joining && new_view.get_joined_members().size() > 0)
       log_members_joining_message(new_view);
+
+    if (!new_view.get_joined_members().empty())
+      log_if_more_than_one_arbitrator();
 
     // enable conflict detection if someone on group have it enabled
     if (local_member_info->in_primary_mode() &&
@@ -1142,16 +1171,36 @@ View_change_packet *prepare_view_change_packet(const Gcs_view &new_view) {
   Member_version version_removing_vcle(MEMBER_VERSION_REMOVING_VCLE);
   Group_member_info_list *all_members_info =
       group_member_mgr->get_all_members();
+  std::set<std::string> arbitrators;
   for (Group_member_info *member : *all_members_info) {
     if (member->get_member_version() < version_removing_vcle) {
       need_vcle = true;
     }
-    if (member->get_recovery_status() == Group_member_info::MEMBER_ONLINE) {
+    /*
+      An arbitrator holds no data: it can never send recovery metadata.
+    */
+    if (member->is_arbitrator()) {
+      arbitrators.insert(member->get_gcs_member_id().get_member_id());
+    } else if (member->get_recovery_status() ==
+               Group_member_info::MEMBER_ONLINE) {
       online_members.push_back(member->get_gcs_member_id());
     }
     delete member;
   }
   delete all_members_info;
+
+  /*
+    When only arbitrators join, nobody needs recovery metadata: an empty
+    sender list makes every member skip building and sending it.
+  */
+  const bool only_arbitrators_join =
+      !new_view.get_joined_members().empty() &&
+      std::all_of(new_view.get_joined_members().begin(),
+                  new_view.get_joined_members().end(),
+                  [&arbitrators](const Gcs_member_identifier &member) {
+                    return arbitrators.count(member.get_member_id()) > 0;
+                  });
+  if (only_arbitrators_join) online_members.clear();
   View_change_packet *view_change_packet =
       new View_change_packet(view_id, need_vcle);
   std::copy(new_view.get_joined_members().begin(),
@@ -1789,6 +1838,15 @@ void Plugin_gcs_events_handler::update_member_status(
       continue;
     }
 
+    /*
+      An arbitrator never recovers: it announces itself ONLINE and stays so,
+      as nobody will ever receive a RECOVERY_END message from it.
+    */
+    if (status == Group_member_info::MEMBER_IN_RECOVERY &&
+        member_info.is_arbitrator()) {
+      continue;
+    }
+
     // if  (the old_status_equal_to is not defined or
     //      the previous status is equal to old_status_equal_to)
     //    and
@@ -1906,6 +1964,11 @@ Plugin_gcs_events_handler::check_version_compatibility_with_group() const {
    * comparison. */
   for (all_members_it = all_members->begin();
        all_members_it != all_members->end(); all_members_it++) {
+    /*
+      Arbitrators hold no data, so their version does not decide what a
+      data member may do.
+    */
+    if ((*all_members_it)->is_arbitrator()) continue;
     /* Skip self */
     if ((*all_members_it)->get_uuid() != local_member_info->get_uuid()) {
       if ((*all_members_it)->get_member_version() < lowest_version)
@@ -1918,6 +1981,7 @@ Plugin_gcs_events_handler::check_version_compatibility_with_group() const {
   std::set<Member_version> all_members_versions;
   for (all_members_it = all_members->begin();
        all_members_it != all_members->end(); all_members_it++) {
+    if ((*all_members_it)->is_arbitrator()) continue;
     all_members_versions.insert((*all_members_it)->get_member_version());
   }
 
@@ -2051,6 +2115,9 @@ void Plugin_gcs_events_handler::collect_members_executed_sets(
         Group_member_info::MEMBER_IN_RECOVERY) {
       continue;
     }
+    // Arbitrators execute nothing; their empty set would void the
+    // intersection.
+    if ((*all_members_it)->is_arbitrator()) continue;
 
     std::string exec_set_str = (*all_members_it)->get_gtid_executed();
     view_packet->group_executed_set.push_back(exec_set_str);
@@ -2071,6 +2138,9 @@ int Plugin_gcs_events_handler::compare_member_option_compatibility() const {
   Group_member_info_list_iterator all_members_it;
   for (all_members_it = all_members->begin();
        all_members_it != all_members->end(); all_members_it++) {
+    // An arbitrator has no server options to compare.
+    if ((*all_members_it)->is_arbitrator()) continue;
+
     if (local_member_info->get_gtid_assignment_block_size() !=
         (*all_members_it)->get_gtid_assignment_block_size()) {
       result = 1;
