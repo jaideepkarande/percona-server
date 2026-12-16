@@ -529,4 +529,139 @@ TEST_F(ClusterMemberInfoManagerTest,
   EXPECT_TRUE(error);
 }
 
+TEST_F(ClusterMemberInfoTest, DataMemberIsNotArbitratorAndIsCapable) {
+  ASSERT_FALSE(local_node->is_arbitrator());
+  ASSERT_TRUE(local_node->is_arbitrator_capable());
+
+  vector<uchar> encoded;
+  local_node->encode(&encoded);
+  Group_member_info decoded(encoded.data(), encoded.size(),
+                            PSI_NOT_INSTRUMENTED);
+
+  ASSERT_FALSE(decoded.is_arbitrator());
+  ASSERT_TRUE(decoded.is_arbitrator_capable());
+}
+
+TEST_F(ClusterMemberInfoTest, ArbitratorEncodeDecode) {
+  local_node->set_arbitrator(true);
+  local_node->update_recovery_status(Group_member_info::MEMBER_ONLINE);
+  ASSERT_TRUE(local_node->is_arbitrator());
+
+  vector<uchar> encoded;
+  local_node->encode(&encoded);
+  Group_member_info decoded(encoded.data(), encoded.size(),
+                            PSI_NOT_INSTRUMENTED);
+
+  ASSERT_TRUE(decoded.is_arbitrator());
+  ASSERT_TRUE(decoded.is_arbitrator_capable());
+  ASSERT_STREQ("ARBITRATOR", decoded.get_member_role_string());
+
+  // The copy constructor and update() carry the role.
+  Group_member_info copy(decoded);
+  ASSERT_TRUE(copy.is_arbitrator());
+  ASSERT_TRUE(copy.is_arbitrator_capable());
+
+  Group_member_info updated(PSI_NOT_INSTRUMENTED);
+  updated.update(decoded);
+  ASSERT_TRUE(updated.is_arbitrator());
+  ASSERT_TRUE(updated.is_arbitrator_capable());
+}
+
+TEST_F(ClusterMemberInfoTest, ArbitratorRoleStringInBothModes) {
+  local_node->set_arbitrator(true);
+  local_node->update_recovery_status(Group_member_info::MEMBER_ONLINE);
+
+  // Multi-primary mode (the fixture's default).
+  ASSERT_STREQ("ARBITRATOR", local_node->get_member_role_string());
+
+  // Single-primary mode.
+  local_node->set_primary_mode_flag(true);
+  ASSERT_STREQ("ARBITRATOR", local_node->get_member_role_string());
+
+  // Not shown when the member is not ONLINE/RECOVERING, like other roles.
+  local_node->update_recovery_status(Group_member_info::MEMBER_OFFLINE);
+  ASSERT_STREQ("", local_node->get_member_role_string());
+}
+
+#ifndef NDEBUG
+TEST_F(ClusterMemberInfoTest, PayloadWithoutArbitratorItemIsNotCapable) {
+  // Simulates a member of a version that does not know arbitrators.
+  local_node->m_skip_encode_arbitrator = true;
+
+  vector<uchar> encoded;
+  local_node->encode(&encoded);
+  Group_member_info decoded(encoded.data(), encoded.size(),
+                            PSI_NOT_INSTRUMENTED);
+
+  ASSERT_FALSE(decoded.is_arbitrator());
+  ASSERT_FALSE(decoded.is_arbitrator_capable());
+}
+#endif
+
+TEST_F(ClusterMemberInfoTest, ArbitratorItemIdIsOutsideUpstreamRange) {
+  ASSERT_GT(static_cast<int>(Group_member_info::PIT_PERCONA_ARBITRATOR),
+            static_cast<int>(Group_member_info::PIT_MAX));
+}
+
+namespace {
+Group_member_info *make_member(const std::string &host, const std::string &uuid,
+                               Group_member_info::Group_member_status status,
+                               bool arbitrator,
+                               unsigned int version_hex = 0x080413) {
+  Member_version version(version_hex);
+  auto *member = new Group_member_info(
+      host.c_str(), 3306, uuid.c_str(), 2, host + ":33061", status, version,
+      1000000, Group_member_info::MEMBER_ROLE_SECONDARY, true, false, 50, 0,
+      false, "DEFAULT", "AUTOMATIC", false, PSI_NOT_INSTRUMENTED);
+  member->set_arbitrator(arbitrator);
+  return member;
+}
+}  // namespace
+
+TEST(ClusterMemberInfoManagerArbitratorTest, ArbitratorIsNotADataMember) {
+  Group_member_info *d1 =
+      make_member("d1", "11111111-1111-1111-1111-111111111111",
+                  Group_member_info::MEMBER_ONLINE, false);
+  Group_member_info_manager manager(d1, PSI_NOT_INSTRUMENTED);
+  manager.add(make_member("d2", "22222222-2222-2222-2222-222222222222",
+                          Group_member_info::MEMBER_ONLINE, false));
+  manager.add(make_member("d3", "33333333-3333-3333-3333-333333333333",
+                          Group_member_info::MEMBER_IN_RECOVERY, false));
+  manager.add(make_member("a", "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+                          Group_member_info::MEMBER_ONLINE, true));
+
+  EXPECT_EQ(4u, manager.get_number_of_members());
+  // The arbitrator still counts as an ONLINE member of the group...
+  EXPECT_EQ(3u, manager.get_number_of_members_online());
+  // ... but not as a member holding data.
+  EXPECT_EQ(2u, manager.get_number_of_data_members_online());
+  // Data members in any state (recovery's "am I alone" checks).
+  EXPECT_EQ(3u, manager.get_number_of_data_members());
+
+  // AFTER consistency never waits for an arbitrator's acknowledgement.
+  std::list<Gcs_member_identifier> *acks =
+      manager.get_online_members_with_guarantees(
+          Gcs_member_identifier("d1:33061"));
+  ASSERT_NE(nullptr, acks);
+  ASSERT_EQ(1u, acks->size());
+  EXPECT_EQ("d2:33061", acks->front().get_member_id());
+  delete acks;
+
+  delete d1;
+}
+
+TEST(ClusterMemberInfoManagerArbitratorTest, LowestVersionIgnoresArbitrator) {
+  Group_member_info *d1 =
+      make_member("d1", "11111111-1111-1111-1111-111111111111",
+                  Group_member_info::MEMBER_ONLINE, false);
+  Group_member_info_manager manager(d1, PSI_NOT_INSTRUMENTED);
+  // An older arbitrator must not make data members read-only.
+  manager.add(make_member("a", "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+                          Group_member_info::MEMBER_ONLINE, true, 0x080000));
+
+  EXPECT_EQ(0x080413u, manager.get_group_lowest_online_version().get_version());
+
+  delete d1;
+}
+
 }  // namespace gcs_member_info_unittest

@@ -1,0 +1,99 @@
+################################################################################
+# Percona: the arbitrator can leave and join while the primary writes with
+# group_replication_consistency= AFTER; no write waits for it and every row
+# reaches the other data member.
+#
+# Test:
+#  0. server1 (primary), server2 and the arbitrator.
+#  1. server1 writes rows with AFTER consistency, without pause, for as long
+#     as the arbitrator is stopped and started three times.
+#  2. Both data members have every row.
+#  3. Clean up.
+################################################################################
+--source include/big_test.inc
+--source include/have_group_replication_plugin.inc
+--source ../include/have_gr_arbitrator.inc
+--let $rpl_skip_group_replication_start= 1
+--let $rpl_server_count= 2
+--source include/group_replication.inc
+
+--echo
+--echo ############################################################
+--echo # 0. server1 (primary), server2 and the arbitrator.
+--source ../include/gr_arbitrator_setup.inc
+CREATE TABLE t1 (c1 INT NOT NULL PRIMARY KEY, c2 VARCHAR(100));
+# The load runs until a row appears in load_done.
+CREATE TABLE load_done (c1 INT NOT NULL PRIMARY KEY);
+--delimiter |
+CREATE PROCEDURE load_t1()
+BEGIN
+  DECLARE i INT DEFAULT 1;
+  SET @@SESSION.group_replication_consistency= 'AFTER';
+  WHILE (SELECT COUNT(*) FROM load_done) = 0 DO
+    INSERT INTO t1 VALUES (i, REPEAT('x', 100));
+    SET i = i + 1;
+  END WHILE;
+  SET @@SESSION.group_replication_consistency= DEFAULT;
+END|
+--delimiter ;
+--source include/rpl/sync.inc
+
+--echo
+--echo ############################################################
+--echo # 1. Write rows while the arbitrator restarts three times.
+--let $rpl_connection_name= server_1
+--source include/connection.inc
+--send CALL load_t1()
+
+--let $rpl_connection_name= server1
+--source include/connection.inc
+--let $wait_condition= SELECT COUNT(*) > 0 FROM t1
+--source include/wait_condition_or_abort.inc
+--let $restarts= 3
+while ($restarts)
+{
+  --let $rows_before= `SELECT COUNT(*) FROM t1`
+  --source ../include/gr_arbitrator_stop.inc
+  --let $group_replication_number_of_members= 2
+  --source include/gr_wait_for_number_of_members.inc
+  --source ../include/gr_arbitrator_start.inc
+  --let $group_replication_number_of_members= 3
+  --source include/gr_wait_for_number_of_members.inc
+  # The load kept committing across the restart.
+  --let $wait_condition= SELECT COUNT(*) > $rows_before FROM t1
+  --source include/wait_condition_or_abort.inc
+  --dec $restarts
+}
+INSERT INTO load_done VALUES (1);
+
+--let $rpl_connection_name= server_1
+--source include/connection.inc
+--reap
+--let $rows= `SELECT COUNT(*) FROM t1`
+
+--echo
+--echo ############################################################
+--echo # 2. Both data members have every row.
+--let $rpl_connection_name= server1
+--source include/connection.inc
+--source include/rpl/sync.inc
+--let $rpl_connection_name= server2
+--source include/connection.inc
+--let $assert_text= server2 has every row
+--let $assert_cond= [SELECT COUNT(*) FROM t1] = $rows
+--source include/assert.inc
+--let $diff_tables= server1:t1, server2:t1
+--source include/diff_tables.inc
+
+--echo
+--echo ############################################################
+--echo # 3. Clean up.
+--let $rpl_connection_name= server1
+--source include/connection.inc
+DROP PROCEDURE load_t1;
+DROP TABLE t1, load_done;
+--source include/rpl/sync.inc
+--source ../include/gr_arbitrator_stop.inc
+--let $group_replication_number_of_members= 2
+--source include/gr_wait_for_number_of_members.inc
+--source include/group_replication_end.inc

@@ -1,0 +1,52 @@
+include/group_replication.inc [rpl_server_count=2]
+Warnings:
+Note	####	Sending passwords in plain text without SSL/TLS is extremely insecure.
+Note	####	Storing MySQL user name or password information in the connection metadata repository is not secure and is therefore not recommended. Please consider using the USER and PASSWORD connection options for START REPLICA; see the 'START REPLICA Syntax' in the MySQL Manual for more information.
+[connection server1]
+
+############################################################
+# 0. server1 (primary), server2 and the arbitrator.
+include/gr_arbitrator_setup.inc
+CREATE TABLE t1 (c1 INT NOT NULL PRIMARY KEY);
+INSERT INTO t1 VALUES (1);
+include/rpl/sync.inc
+
+############################################################
+# 1. group_replication_set_as_primary() on the arbitrator fails.
+[connection server1]
+SELECT group_replication_set_as_primary("ARBITRATOR_UUID");
+ERROR HY000: Can't initialize function 'group_replication_set_as_primary'; The requested uuid is an arbitrator, which holds no data and cannot become the primary.
+include/assert.inc [server1 is still the primary]
+
+############################################################
+# 2. Crash the primary. server2 becomes the primary.
+# Kill and restart:--group_replication_local_address=GROUP_REPLICATION_LOCAL_ADDRESS --group_replication_group_seeds=GROUP_REPLICATION_GROUP_SEEDS --group_replication_group_name=GROUP_REPLICATION_GROUP_NAME
+include/rpl/reconnect.inc
+[connection server2]
+include/rpl/gr_wait_for_number_of_members.inc
+include/assert.inc [The arbitrator is still ONLINE]
+INSERT INTO t1 VALUES (2);
+
+############################################################
+# 3. server1 rejoins as a secondary and gets the new row.
+[connection server1]
+include/start_group_replication.inc
+include/assert.inc [server1 is a secondary]
+include/assert.inc [server1 recovered the new row]
+
+############################################################
+# 4. group_replication_set_as_primary(server1) works with the
+#    arbitrator in the group.
+SELECT group_replication_set_as_primary("SERVER1_UUID");
+group_replication_set_as_primary("SERVER1_UUID")
+Primary server switched to: SERVER1_UUID
+include/assert.inc [server1 is the primary]
+
+############################################################
+# 5. Clean up.
+DROP TABLE t1;
+include/rpl/sync.inc
+include/gr_arbitrator_stop.inc
+[connection server2]
+include/rpl/gr_wait_for_number_of_members.inc
+include/group_replication_end.inc

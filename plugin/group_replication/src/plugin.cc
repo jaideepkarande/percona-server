@@ -1074,6 +1074,10 @@ int configure_group_member_manager() {
   DBUG_EXECUTE_IF("group_replication_skip_encode_view_change_uuid", {
     local_member_info->m_skip_encode_view_change_uuid = true;
   });
+
+  // Percona: act as a member that does not know arbitrators.
+  DBUG_EXECUTE_IF("group_replication_skip_encode_arbitrator",
+                  { local_member_info->m_skip_encode_arbitrator = true; });
 #endif
 
   // Update membership info of member itself

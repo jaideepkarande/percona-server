@@ -1131,6 +1131,7 @@ fi
 %attr(755, root, root) %{_bindir}/perror
 %attr(755, root, root) %{_bindir}/ps-admin
 %attr(755, root, root) %{_bindir}/create_id_token
+%attr(755, root, root) %{_bindir}/mysql-gr-arbitrator
 %if 0%{?systemd}
 %attr(755, root, root) %{_bindir}/mysqld_pre_systemd
 %attr(755, root, root) %{_bindir}/mysqld_safe

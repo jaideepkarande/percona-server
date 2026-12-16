@@ -1,0 +1,19 @@
+!include ../my.cnf
+
+[mysqld.1]
+loose-group_replication_single_primary_mode= TRUE
+loose-group_replication_enforce_update_everywhere_checks= FALSE
+loose-group_replication_paxos_single_leader= ON
+
+[mysqld.2]
+loose-group_replication_single_primary_mode= TRUE
+loose-group_replication_enforce_update_everywhere_checks= FALSE
+loose-group_replication_paxos_single_leader= ON
+
+# server 3 is never put in the group: it only reserves $SERVER_GR_PORT_3,
+# which the arbitrator uses.
+[mysqld.3]
+
+[ENV]
+SERVER_MYPORT_3=		@mysqld.3.port
+SERVER_MYSOCK_3=		@mysqld.3.socket

@@ -1,0 +1,31 @@
+include/group_replication.inc [rpl_server_count=2]
+Warnings:
+Note	####	Sending passwords in plain text without SSL/TLS is extremely insecure.
+Note	####	Storing MySQL user name or password information in the connection metadata repository is not secure and is therefore not recommended. Please consider using the USER and PASSWORD connection options for START REPLICA; see the 'START REPLICA Syntax' in the MySQL Manual for more information.
+[connection server1]
+
+############################################################
+# 0. server1 (primary) and server2 on the MYSQL stack.
+[connection server1]
+include/assert.inc [The group uses the MYSQL communication stack]
+include/start_and_bootstrap_group_replication.inc
+[connection server2]
+include/start_group_replication.inc
+
+############################################################
+# 1. The arbitrator cannot join: exit code 2.
+include/assert_grep.inc [The arbitrator names the XCOM stack requirement]
+
+############################################################
+# 2. The group still has its two members.
+[connection server1]
+include/rpl/gr_wait_for_number_of_members.inc
+CREATE TABLE t1 (c1 INT NOT NULL PRIMARY KEY);
+INSERT INTO t1 VALUES (1);
+include/rpl/sync.inc
+
+############################################################
+# 3. Clean up.
+DROP TABLE t1;
+include/rpl/sync.inc
+include/group_replication_end.inc

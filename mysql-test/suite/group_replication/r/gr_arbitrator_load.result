@@ -1,0 +1,60 @@
+include/group_replication.inc [rpl_server_count=2]
+Warnings:
+Note	####	Sending passwords in plain text without SSL/TLS is extremely insecure.
+Note	####	Storing MySQL user name or password information in the connection metadata repository is not secure and is therefore not recommended. Please consider using the USER and PASSWORD connection options for START REPLICA; see the 'START REPLICA Syntax' in the MySQL Manual for more information.
+[connection server1]
+
+############################################################
+# 0. server1 (primary), server2 and the arbitrator.
+include/gr_arbitrator_setup.inc
+CREATE TABLE t1 (c1 INT NOT NULL PRIMARY KEY, c2 VARCHAR(100));
+CREATE TABLE load_done (c1 INT NOT NULL PRIMARY KEY);
+CREATE PROCEDURE load_t1()
+BEGIN
+DECLARE i INT DEFAULT 1;
+SET @@SESSION.group_replication_consistency= 'AFTER';
+WHILE (SELECT COUNT(*) FROM load_done) = 0 DO
+INSERT INTO t1 VALUES (i, REPEAT('x', 100));
+SET i = i + 1;
+END WHILE;
+SET @@SESSION.group_replication_consistency= DEFAULT;
+END|
+include/rpl/sync.inc
+
+############################################################
+# 1. Write rows while the arbitrator restarts three times.
+[connection server_1]
+CALL load_t1();
+[connection server1]
+include/gr_arbitrator_stop.inc
+include/rpl/gr_wait_for_number_of_members.inc
+include/gr_arbitrator_start.inc
+include/rpl/gr_wait_for_number_of_members.inc
+include/gr_arbitrator_stop.inc
+include/rpl/gr_wait_for_number_of_members.inc
+include/gr_arbitrator_start.inc
+include/rpl/gr_wait_for_number_of_members.inc
+include/gr_arbitrator_stop.inc
+include/rpl/gr_wait_for_number_of_members.inc
+include/gr_arbitrator_start.inc
+include/rpl/gr_wait_for_number_of_members.inc
+INSERT INTO load_done VALUES (1);
+[connection server_1]
+
+############################################################
+# 2. Both data members have every row.
+[connection server1]
+include/rpl/sync.inc
+[connection server2]
+include/assert.inc [server2 has every row]
+include/diff_tables.inc [server1:t1, server2:t1]
+
+############################################################
+# 3. Clean up.
+[connection server1]
+DROP PROCEDURE load_t1;
+DROP TABLE t1, load_done;
+include/rpl/sync.inc
+include/gr_arbitrator_stop.inc
+include/rpl/gr_wait_for_number_of_members.inc
+include/group_replication_end.inc

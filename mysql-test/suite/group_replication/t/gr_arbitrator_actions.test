@@ -1,0 +1,132 @@
+################################################################################
+# Percona: group actions complete with the arbitrator in the group. The
+# arbitrator answers no group action; the data members must not wait for it,
+# even when it has the lowest UUID (it is never the "invoking" member).
+#
+# Test:
+#  0. server1 (primary), server2 and the arbitrator (lowest UUID).
+#  1. group_replication_set_as_primary(server2) completes.
+#  2. group_replication_switch_to_multi_primary_mode() completes; both data
+#     members are writable, the arbitrator keeps its role.
+#  3. group_replication_switch_to_single_primary_mode() with the arbitrator
+#     fails; with server1 it completes.
+#  4. A data member rejoins the group with the arbitrator after the mode
+#     changes.
+#  5. Clean up.
+################################################################################
+--source include/big_test.inc
+--source include/have_group_replication_plugin.inc
+--source ../include/have_gr_arbitrator.inc
+--let $rpl_skip_group_replication_start= 1
+--let $rpl_server_count= 2
+--source include/group_replication.inc
+
+--echo
+--echo ############################################################
+--echo # 0. server1 (primary), server2 and the arbitrator.
+--source ../include/gr_arbitrator_setup.inc
+CREATE TABLE t1 (c1 INT NOT NULL PRIMARY KEY);
+--source include/rpl/sync.inc
+
+--echo
+--echo ############################################################
+--echo # 1. group_replication_set_as_primary(server2) completes.
+--let $rpl_connection_name= server1
+--source include/connection.inc
+--replace_result $server2_uuid SERVER2_UUID
+--eval SELECT group_replication_set_as_primary("$server2_uuid")
+
+--let $assert_text= server2 is the primary
+--let $assert_cond= [SELECT COUNT(*) FROM performance_schema.replication_group_members WHERE MEMBER_ROLE = "PRIMARY" AND MEMBER_ID = "$server2_uuid"] = 1
+--source include/assert.inc
+
+--let $rpl_connection_name= server2
+--source include/connection.inc
+INSERT INTO t1 VALUES (1);
+--source include/rpl/sync.inc
+
+--echo
+--echo ############################################################
+--echo # 2. group_replication_switch_to_multi_primary_mode() completes.
+SELECT group_replication_switch_to_multi_primary_mode();
+
+--let $assert_text= Both data members are primaries
+--let $assert_cond= [SELECT COUNT(*) FROM performance_schema.replication_group_members WHERE MEMBER_ROLE = "PRIMARY" AND MEMBER_ID IN ("$server1_uuid", "$server2_uuid")] = 2
+--source include/assert.inc
+
+--let $assert_text= The arbitrator keeps its role
+--let $assert_cond= [SELECT COUNT(*) FROM performance_schema.replication_group_members WHERE MEMBER_ROLE = "ARBITRATOR" AND MEMBER_ID = "$arbitrator_uuid"] = 1
+--source include/assert.inc
+
+--let $rpl_connection_name= server1
+--source include/connection.inc
+--let $wait_condition= SELECT @@GLOBAL.super_read_only = 0
+--source include/wait_condition_or_abort.inc
+INSERT INTO t1 VALUES (2);
+--source include/rpl/sync.inc
+
+--let $rpl_connection_name= server2
+--source include/connection.inc
+INSERT INTO t1 VALUES (3);
+--source include/rpl/sync.inc
+
+--echo
+--echo ############################################################
+--echo # 3. switch_to_single_primary_mode() with the arbitrator fails;
+--echo #    with server1 it completes.
+--replace_result $arbitrator_uuid ARBITRATOR_UUID
+--error ER_CANT_INITIALIZE_UDF
+--eval SELECT group_replication_switch_to_single_primary_mode("$arbitrator_uuid")
+
+--replace_result $server1_uuid SERVER1_UUID
+--eval SELECT group_replication_switch_to_single_primary_mode("$server1_uuid")
+
+--let $assert_text= server1 is the primary
+--let $assert_cond= [SELECT COUNT(*) FROM performance_schema.replication_group_members WHERE MEMBER_ROLE = "PRIMARY" AND MEMBER_ID = "$server1_uuid"] = 1
+--source include/assert.inc
+
+--let $assert_text= server2 is a secondary
+--let $assert_cond= [SELECT COUNT(*) FROM performance_schema.replication_group_members WHERE MEMBER_ROLE = "SECONDARY" AND MEMBER_ID = "$server2_uuid"] = 1
+--source include/assert.inc
+
+--echo
+--echo ############################################################
+--echo # 4. A data member rejoins the group with the arbitrator.
+--let $rpl_connection_name= server2
+--source include/connection.inc
+--source include/stop_group_replication.inc
+--let $rpl_connection_name= server1
+--source include/connection.inc
+INSERT INTO t1 VALUES (4);
+--let $rpl_connection_name= server2
+--source include/connection.inc
+--source include/start_group_replication.inc
+
+--let $assert_text= server2 recovered the new row
+--let $assert_cond= [SELECT COUNT(*) FROM t1] = 4
+--source include/assert.inc
+
+--let $group_replication_number_of_members= 3
+--source include/gr_wait_for_number_of_members.inc
+
+--echo
+--echo ############################################################
+--echo # 5. Clean up.
+--let $rpl_connection_name= server1
+--source include/connection.inc
+DROP TABLE t1;
+--source include/rpl/sync.inc
+--source ../include/gr_arbitrator_stop.inc
+--let $group_replication_number_of_members= 2
+--source include/gr_wait_for_number_of_members.inc
+--source include/group_replication_end.inc
+
+# The mode switch persisted these.
+--let $rpl_connection_name= server1
+--source include/connection.inc
+RESET PERSIST IF EXISTS group_replication_enforce_update_everywhere_checks;
+RESET PERSIST IF EXISTS group_replication_single_primary_mode;
+--let $rpl_connection_name= server2
+--source include/connection.inc
+RESET PERSIST IF EXISTS group_replication_enforce_update_everywhere_checks;
+RESET PERSIST IF EXISTS group_replication_single_primary_mode;

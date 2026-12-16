@@ -877,6 +877,13 @@ Source_IO_monitor::get_online_members(
 
     for (const auto &m_row : sender_membership_res) {
       /*
+        Percona: a Group Replication arbitrator (mysql-gr-arbitrator) is a
+        voting member without data or SQL port; its MEMBER_PORT is its XCom
+        port. It is never a source.
+      */
+      if (m_row[COL_ROLE].compare("ARBITRATOR") == 0) continue;
+
+      /*
          If member is ONLINE then add member connection details to
          replication_asynchronous_connection_failover table.
       */

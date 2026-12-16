@@ -1,0 +1,80 @@
+################################################################################
+# Percona: the arbitrator joins a group whose data members require TLS
+# (group_replication_ssl_mode= REQUIRED), with --ssl-mode REQUIRED and
+# VERIFY_CA, and is refused without TLS.
+#
+# Test:
+#  0. server1 (primary) and server2 with group_replication_ssl_mode=REQUIRED.
+#  1. An arbitrator without TLS cannot join: exit code 2.
+#  2. The arbitrator joins with --ssl-mode=REQUIRED and leaves.
+#  3. The arbitrator joins with --ssl-mode=VERIFY_CA and the MTR CA, then a
+#     data member rejoins the group.
+#  4. Clean up.
+################################################################################
+--source include/big_test.inc
+--source include/have_group_replication_plugin.inc
+--source ../include/have_gr_arbitrator.inc
+--let $rpl_skip_group_replication_start= 1
+--let $rpl_server_count= 2
+--source include/group_replication.inc
+
+--let $ssl_options= --ssl-cert=$MYSQL_TEST_DIR/std_data/server-cert.pem --ssl-key=$MYSQL_TEST_DIR/std_data/server-key.pem
+
+--echo
+--echo ############################################################
+--echo # 0. server1 (primary) and server2 with TLS required.
+--let $rpl_connection_name= server1
+--source include/connection.inc
+--source include/start_and_bootstrap_group_replication.inc
+--let $rpl_connection_name= server2
+--source include/connection.inc
+--source include/start_group_replication.inc
+
+--echo
+--echo ############################################################
+--echo # 1. Without TLS the arbitrator cannot join: exit code 2.
+--let $rpl_connection_name= server1
+--source include/connection.inc
+--error 2
+--exec $MYSQL_GR_ARBITRATOR --no-defaults --group-name=$group_replication_group_name --local-address=127.0.0.1:$SERVER_GR_PORT_3 --group-seeds=127.0.0.1:$SERVER_GR_PORT_1 --join-timeout=10 > $MYSQLTEST_VARDIR/tmp/gr_arbitrator_ssl.out 2>&1
+
+--echo
+--echo ############################################################
+--echo # 2. The arbitrator joins with --ssl-mode=REQUIRED.
+--let $gr_arbitrator_port= $SERVER_GR_PORT_3
+--let $gr_arbitrator_seeds= 127.0.0.1:$SERVER_GR_PORT_1,127.0.0.1:$SERVER_GR_PORT_2
+--let $gr_arbitrator_extra_options= --ssl-mode=REQUIRED $ssl_options
+--source ../include/gr_arbitrator_start.inc
+--let $group_replication_number_of_members= 3
+--source include/gr_wait_for_number_of_members.inc
+--source ../include/gr_arbitrator_stop.inc
+--let $group_replication_number_of_members= 2
+--source include/gr_wait_for_number_of_members.inc
+
+--echo
+--echo ############################################################
+--echo # 3. The arbitrator joins with --ssl-mode=VERIFY_CA; a data member
+--echo #    rejoins the group.
+--let $gr_arbitrator_extra_options= --ssl-mode=VERIFY_CA --ssl-ca=$MYSQL_TEST_DIR/std_data/cacert.pem $ssl_options
+--source ../include/gr_arbitrator_start.inc
+--let $gr_arbitrator_extra_options=
+--let $group_replication_number_of_members= 3
+--source include/gr_wait_for_number_of_members.inc
+
+--let $rpl_connection_name= server2
+--source include/connection.inc
+--source include/stop_group_replication.inc
+--source include/start_group_replication.inc
+--let $group_replication_number_of_members= 3
+--source include/gr_wait_for_number_of_members.inc
+
+--echo
+--echo ############################################################
+--echo # 4. Clean up.
+--remove_file $MYSQLTEST_VARDIR/tmp/gr_arbitrator_ssl.out
+--let $rpl_connection_name= server1
+--source include/connection.inc
+--source ../include/gr_arbitrator_stop.inc
+--let $group_replication_number_of_members= 2
+--source include/gr_wait_for_number_of_members.inc
+--source include/group_replication_end.inc

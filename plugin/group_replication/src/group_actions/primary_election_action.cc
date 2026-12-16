@@ -200,6 +200,15 @@ int Primary_election_action::process_action_message(
     Group_member_info_list *all_members_info =
         group_member_mgr->get_all_members();
     std::sort(all_members_info->begin(), all_members_info->end());
+    // The invoking member does the work: it must be a data member.
+    all_members_info->erase(
+        std::remove_if(all_members_info->begin(), all_members_info->end(),
+                       [](Group_member_info *member) {
+                         if (!member->is_arbitrator()) return false;
+                         delete member;
+                         return true;
+                       }),
+        all_members_info->end());
 
     for (Group_member_info *member : *all_members_info) {
       if (member->get_gcs_member_id().get_member_id() == message_origin) {
@@ -207,7 +216,7 @@ int Primary_election_action::process_action_message(
         break;
       }
     }
-    if (invoking_member_gcs_id.empty()) {
+    if (invoking_member_gcs_id.empty() && !all_members_info->empty()) {
       invoking_member_gcs_id.assign(
           all_members_info->front()
               ->get_gcs_member_id()
@@ -546,7 +555,13 @@ int Primary_election_action::after_view_change(
         group_member_mgr->get_all_members();
     std::sort(all_members_info->begin(), all_members_info->end(),
               Group_member_info::comparator_group_member_uuid);
-    Group_member_info *new_invoking_member = all_members_info->front();
+    // The new invoking member must be a data member.
+    auto data_member_it = std::find_if(
+        all_members_info->begin(), all_members_info->end(),
+        [](Group_member_info *member) { return !member->is_arbitrator(); });
+    Group_member_info *new_invoking_member =
+        data_member_it != all_members_info->end() ? *data_member_it
+                                                  : all_members_info->front();
 
     mysql_mutex_lock(&phase_lock);
     if (current_action_phase == PRIMARY_VALIDATION_PHASE) {

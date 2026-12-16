@@ -58,6 +58,14 @@ bool Primary_election_validation_handler::initialize_validation_structures() {
     Group_member_info_list *all_members_info =
         group_member_mgr->get_all_members();
     for (Group_member_info *member : *all_members_info) {
+      /*
+        Arbitrators do not answer the validation, cannot become primary and
+        do not limit which version may be primary.
+      */
+      if (member->is_arbitrator()) {
+        delete member;
+        continue;
+      }
       bool is_primary =
           member->get_role() == Group_member_info::MEMBER_ROLE_PRIMARY &&
           local_member_info->in_primary_mode();

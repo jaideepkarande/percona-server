@@ -1,0 +1,59 @@
+include/group_replication.inc [rpl_server_count=2]
+Warnings:
+Note	####	Sending passwords in plain text without SSL/TLS is extremely insecure.
+Note	####	Storing MySQL user name or password information in the connection metadata repository is not secure and is therefore not recommended. Please consider using the USER and PASSWORD connection options for START REPLICA; see the 'START REPLICA Syntax' in the MySQL Manual for more information.
+[connection server1]
+
+############################################################
+# 0. server1 (primary), server2 and the arbitrator.
+[connection server1]
+SET @@GLOBAL.DEBUG= '+d,group_replication_certifier_broadcast_thread_short_period';
+[connection server2]
+SET @@GLOBAL.DEBUG= '+d,group_replication_certifier_broadcast_thread_short_period';
+include/gr_arbitrator_setup.inc
+
+############################################################
+# 1. A write with group_replication_consistency= AFTER commits.
+[connection server1]
+CREATE TABLE t1 (c1 INT NOT NULL PRIMARY KEY);
+SET @@SESSION.group_replication_consistency= 'AFTER';
+INSERT INTO t1 VALUES (1);
+SET @@SESSION.group_replication_consistency= DEFAULT;
+[connection server2]
+include/assert.inc [The AFTER write is on server2 when it commits on server1]
+
+############################################################
+# 2. TRANSACTIONS_COMMITTED_ALL_MEMBERS includes the write.
+[connection server1]
+[connection server2]
+
+############################################################
+# 3. The same with group_replication_flow_control_mode= MAJORITY.
+[connection server1]
+SET @saved_flow_control_mode= @@GLOBAL.group_replication_flow_control_mode;
+SET GLOBAL group_replication_flow_control_mode= MAJORITY;
+[connection server2]
+SET @saved_flow_control_mode= @@GLOBAL.group_replication_flow_control_mode;
+SET GLOBAL group_replication_flow_control_mode= MAJORITY;
+[connection server1]
+SET @@SESSION.group_replication_consistency= 'AFTER';
+INSERT INTO t1 VALUES (2);
+SET @@SESSION.group_replication_consistency= DEFAULT;
+[connection server2]
+
+############################################################
+# 4. Clean up.
+[connection server1]
+DROP TABLE t1;
+include/rpl/sync.inc
+include/gr_arbitrator_stop.inc
+include/rpl/gr_wait_for_number_of_members.inc
+[connection server2]
+SET GLOBAL group_replication_flow_control_mode= @saved_flow_control_mode;
+include/stop_group_replication.inc
+SET @@GLOBAL.DEBUG= '-d,group_replication_certifier_broadcast_thread_short_period';
+[connection server1]
+SET GLOBAL group_replication_flow_control_mode= @saved_flow_control_mode;
+include/stop_group_replication.inc
+SET @@GLOBAL.DEBUG= '-d,group_replication_certifier_broadcast_thread_short_period';
+include/group_replication_end.inc

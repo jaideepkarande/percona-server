@@ -1,0 +1,124 @@
+################################################################################
+# Percona: the arbitrator's exit codes.
+#
+#  1 bad options, 2 join failed, 4 no data member left, 6 the group already
+#  has an arbitrator.
+#
+# Test:
+#  1. Bad options: exit code 1.
+#  2. No group at the seeds: exit code 2 after --join-timeout.
+#  3. server1 (primary), server2 and arbitrator A.
+#  4. A second arbitrator B exits with code 6, even with a lower UUID than A;
+#     the group keeps A, and the data members log a warning.
+#  5. Both data members leave: A exits with code 4.
+#  6. Clean up.
+################################################################################
+--source include/big_test.inc
+--source include/have_group_replication_plugin.inc
+--source ../include/have_gr_arbitrator.inc
+--let $rpl_skip_group_replication_start= 1
+--let $rpl_server_count= 2
+--source include/group_replication.inc
+
+--let $arbitrator_a_uuid= 00000000-0000-0000-0000-000000000002
+--let $arbitrator_b_uuid= 00000000-0000-0000-0000-000000000001
+--let $out_file= $MYSQLTEST_VARDIR/tmp/gr_arbitrator_exit.out
+
+--echo
+--echo ############################################################
+--echo # 1. Bad options: exit code 1.
+--error 1
+--exec $MYSQL_GR_ARBITRATOR --no-defaults --local-address=127.0.0.1:$SERVER_GR_PORT_3 --group-seeds=127.0.0.1:$SERVER_GR_PORT_1 > $out_file 2>&1
+--let $assert_text= A missing --group-name is reported
+--let $assert_file= $out_file
+--let $assert_select= group-name
+--let $assert_count= 1
+--source include/assert_grep.inc
+
+--error 1
+--exec $MYSQL_GR_ARBITRATOR --no-defaults --group-name=$group_replication_group_name --local-address=127.0.0.1:$SERVER_GR_PORT_3 --group-seeds=127.0.0.1:$SERVER_GR_PORT_1 --message-cache-size=1024 > $out_file 2>&1
+
+--error 1
+--exec $MYSQL_GR_ARBITRATOR --no-defaults --group-name=not-a-uuid --local-address=127.0.0.1:$SERVER_GR_PORT_3 --group-seeds=127.0.0.1:$SERVER_GR_PORT_1 > $out_file 2>&1
+
+--echo
+--echo ############################################################
+--echo # 2. No group at the seeds: exit code 2 after --join-timeout.
+--error 2
+--exec $MYSQL_GR_ARBITRATOR --no-defaults --group-name=$group_replication_group_name --local-address=127.0.0.1:$SERVER_GR_PORT_3 --group-seeds=127.0.0.1:$SERVER_GR_PORT_4 --join-timeout=5 > $out_file 2>&1
+
+--echo
+--echo ############################################################
+--echo # 3. server1 (primary), server2 and arbitrator A.
+--let $rpl_connection_name= server1
+--source include/connection.inc
+--source include/start_and_bootstrap_group_replication.inc
+--let $rpl_connection_name= server2
+--source include/connection.inc
+--source include/start_group_replication.inc
+
+--let $rpl_connection_name= server1
+--source include/connection.inc
+--let $gr_arbitrator_port= $SERVER_GR_PORT_3
+--let $gr_arbitrator_seeds= 127.0.0.1:$SERVER_GR_PORT_1,127.0.0.1:$SERVER_GR_PORT_2
+--let $gr_arbitrator_uuid= $arbitrator_a_uuid
+--source ../include/gr_arbitrator_start.inc
+--let $group_replication_number_of_members= 3
+--source include/gr_wait_for_number_of_members.inc
+
+--echo
+--echo ############################################################
+--echo # 4. A second arbitrator B exits with code 6; the group keeps A.
+--error 6
+--exec $MYSQL_GR_ARBITRATOR --no-defaults --group-name=$group_replication_group_name --local-address=127.0.0.1:$SERVER_GR_PORT_4 --group-seeds=127.0.0.1:$SERVER_GR_PORT_1 --server-uuid=$arbitrator_b_uuid --join-timeout=60 > $out_file 2>&1
+
+--let $assert_text= B says the group already has an arbitrator
+--let $assert_file= $out_file
+--let $assert_select= The group already has an arbitrator
+--let $assert_count= 1
+--source include/assert_grep.inc
+
+--let $group_replication_number_of_members= 3
+--source include/gr_wait_for_number_of_members.inc
+--let $assert_text= A is the arbitrator of the group
+--let $assert_cond= [SELECT COUNT(*) FROM performance_schema.replication_group_members WHERE MEMBER_ROLE = "ARBITRATOR" AND MEMBER_STATE = "ONLINE" AND MEMBER_ID = "$arbitrator_a_uuid"] = 1
+--source include/assert.inc
+
+--let $assert_text= server1 logged the second arbitrator
+--let $assert_file= $MYSQLTEST_VARDIR/log/mysqld.1.err
+--let $assert_select= The group has 2 arbitrators
+--let $assert_count=
+--let $assert_only_after= CURRENT_TEST: group_replication.gr_arbitrator_exit
+--let $assert_count_condition= >= 1
+--source include/assert_grep.inc
+--let $assert_only_after=
+--let $assert_count_condition=
+
+--echo
+--echo ############################################################
+--echo # 5. Both data members leave: A exits with code 4.
+--let $rpl_connection_name= server2
+--source include/connection.inc
+--source include/stop_group_replication.inc
+--let $rpl_connection_name= server1
+--source include/connection.inc
+--source include/stop_group_replication.inc
+
+--let $gr_arbitrator_expected_exit= 4
+--source ../include/gr_arbitrator_wait_exit.inc
+
+--echo
+--echo ############################################################
+--echo # 6. Clean up.
+--remove_file $out_file
+--let $rpl_connection_name= server1
+--source include/connection.inc
+SET SESSION sql_log_bin= 0;
+call mtr.add_suppression("The group has 2 arbitrators .*; at most one is supported.*");
+SET SESSION sql_log_bin= 1;
+--let $rpl_connection_name= server2
+--source include/connection.inc
+SET SESSION sql_log_bin= 0;
+call mtr.add_suppression("The group has 2 arbitrators .*; at most one is supported.*");
+SET SESSION sql_log_bin= 1;
+--source include/group_replication_end.inc

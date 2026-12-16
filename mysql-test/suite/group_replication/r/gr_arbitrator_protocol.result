@@ -1,0 +1,43 @@
+include/group_replication.inc [rpl_server_count=2]
+Warnings:
+Note	####	Sending passwords in plain text without SSL/TLS is extremely insecure.
+Note	####	Storing MySQL user name or password information in the connection metadata repository is not secure and is therefore not recommended. Please consider using the USER and PASSWORD connection options for START REPLICA; see the 'START REPLICA Syntax' in the MySQL Manual for more information.
+[connection server1]
+
+############################################################
+# 0. server1 (primary), server2 and the arbitrator.
+include/gr_arbitrator_setup.inc
+
+############################################################
+# 1. Move the group to the 8.0.16 protocol.
+SELECT group_replication_set_communication_protocol("8.0.16");
+group_replication_set_communication_protocol("8.0.16")
+The operation group_replication_set_communication_protocol completed successfully
+include/assert.inc [The group uses the 8.0.16 protocol]
+include/assert_grep.inc [The arbitrator switched protocol]
+
+############################################################
+# 2. server2 leaves and joins again.
+[connection server2]
+include/stop_group_replication.inc
+include/start_group_replication.inc
+include/rpl/gr_wait_for_number_of_members.inc
+
+############################################################
+# 3. Back to the original protocol; server2 leaves and joins again.
+[connection server1]
+SELECT group_replication_set_communication_protocol("ORIGINAL_PROTOCOL");
+group_replication_set_communication_protocol("ORIGINAL_PROTOCOL")
+The operation group_replication_set_communication_protocol completed successfully
+include/assert_grep.inc [The arbitrator switched back]
+[connection server2]
+include/stop_group_replication.inc
+include/start_group_replication.inc
+include/rpl/gr_wait_for_number_of_members.inc
+
+############################################################
+# 4. Clean up.
+[connection server1]
+include/gr_arbitrator_stop.inc
+include/rpl/gr_wait_for_number_of_members.inc
+include/group_replication_end.inc
